@@ -217,6 +217,26 @@ class Bitrix24Manager:
             print(f"Ошибка при добавлении комментария: {e}")
             raise e
 
+    async def delete_task(self, task_id: int | str):
+        """
+        Удалить задачу полностью.
+        """
+        try:
+            result = await self.call_method(
+                "tasks.task.delete",
+                {
+                    "taskId": int(task_id),
+                }
+            )
+
+            if "error" in result:
+                raise Exception(f"Ошибка при удалении задачи: {result['error']}")
+
+            return True
+        except Exception as e:
+            print(f"Ошибка при удалении задачи: {e}")
+            raise e
+
 
 # Инициализация менеджера Bitrix24
 bitrix24_manager = Bitrix24Manager(BITRIX24_WEBHOOK, BITRIX24_PROJECT_ID)
@@ -242,16 +262,13 @@ SELECT_TASK_FOR_COMMENT = 16
 WRITE_COMMENT_TEXT = 17
 
 
-
 # ---------------------- Вспомогательные функции ----------------------
 
 def _get_main_menu_keyboard():
     return [
         ["Все задачи"],
-        ["Новая задача", "Добавить комментарий"],
-        ["Удалить задачу", "Изменить задачу"],
+        ["Новая задача", "Удалить задачу", "Изменить задачу"],
     ]
-
 
 
 def _parse_bitrix_datetime(dt_str: str | None) -> datetime | None:
@@ -330,6 +347,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         reply_markup=reply_markup,
     )
 
+
 async def start_add_comment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     user_id = update.message.from_user.id
 
@@ -348,7 +366,7 @@ async def start_add_comment(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         [f"{t.get('title')} (ID: {t.get('id')})"]
         for t in user_tasks
     ]
-    keyboard.append(["Назад"])
+    keyboard.append(["Назад в меню"])
 
     reply_markup = ReplyKeyboardMarkup(keyboard, resize_keyboard=True)
 
@@ -399,7 +417,7 @@ async def get_tasks_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(f"Ошибка при получении задач из Bitrix24: {e}")
 
 
-async def get_user_tasks_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def get_user_tasks_summary(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     """
     Выводит задачи, в DESCRIPTION которых содержится Telegram ID пользователя.
     """
@@ -418,7 +436,7 @@ async def get_user_tasks_summary(update: Update, context: ContextTypes.DEFAULT_T
             await update.message.reply_text("Нет задач, созданных вами 🛑")
             reply_markup = ReplyKeyboardMarkup(_get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True)
             await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
-            return
+            return ConversationHandler.END
 
         keyboard = []
         for task in user_tasks:
@@ -441,11 +459,13 @@ async def get_user_tasks_summary(update: Update, context: ContextTypes.DEFAULT_T
 
         # Сохраняем задачи в context для последующего использования
         context.user_data["user_tasks"] = user_tasks
+        return TASK_DETAILS
 
     except Exception as e:
         await update.message.reply_text(f"Ошибка при получении задач из Bitrix24: {e}")
         reply_markup = ReplyKeyboardMarkup(_get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True)
         await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
+        return ConversationHandler.END
 
 
 async def show_task_details(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -466,11 +486,13 @@ async def show_task_details(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         else:
             await update.message.reply_text("Пожалуйста, выберите задачу из списка.")
             return TASK_DETAILS
-    except Exception:
+    except Exception as e:
+        print(f"Ошибка при извлечении ID задачи: {e}")
         await update.message.reply_text("Не удалось распознать задачу. Пожалуйста, выберите из списка.")
         return TASK_DETAILS
 
     try:
+        # Получаем все задачи снова
         tasks = await bitrix24_manager.list_tasks()
         selected_task = None
 
@@ -644,22 +666,8 @@ async def handle_task_action(update: Update, context: ContextTypes.DEFAULT_TYPE)
             task_id = context.user_data.get("selected_task_id")
             task_title = context.user_data.get("selected_task_title")
 
-            tasks = await bitrix24_manager.list_tasks()
-            current_description = ""
-
-            for task in tasks:
-                if task.get("id") == task_id:
-                    current_description = task.get("description", "") or ""
-                    break
-
-            new_description = current_description + " Удалена пользователем"
-            await bitrix24_manager.update_task_fields(
-                task_id,
-                {
-                    "STATUS": BITRIX24_STATUS_COMPLETED,
-                    "DESCRIPTION": new_description,
-                },
-            )
+            # Удаляем задачу полностью
+            await bitrix24_manager.delete_task(task_id)
 
             await update.message.reply_text(f"Задача '{task_title}' успешно удалена.")
 
@@ -715,10 +723,11 @@ async def add_description_comment(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text(f"Ошибка при добавлении комментария: {e}")
         return TASK_ACTION
 
+
 async def select_task_for_comment(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     text = update.message.text
 
-    if text == "Назад":
+    if text == "Назад в меню":
         await update.message.reply_text(
             "Выберите команду:",
             reply_markup=ReplyKeyboardMarkup(_get_main_menu_keyboard(), resize_keyboard=True)
@@ -739,6 +748,7 @@ async def select_task_for_comment(update: Update, context: ContextTypes.DEFAULT_
     )
 
     return WRITE_COMMENT_TEXT
+
 
 async def save_comment_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     text = update.message.text
@@ -766,7 +776,6 @@ async def save_comment_text(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await update.message.reply_text(f"Ошибка при добавлении комментария: {e}")
 
     return ConversationHandler.END
-
 
 
 async def change_task_description(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1021,18 +1030,12 @@ async def save_task_file(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         context.user_data["file_type"] = "document"
         context.user_data["file_name"] = file_name
 
-        target_chat_id = -1002355504995
-        # await context.bot.send_document(chat_id=target_chat_id, document=file_id)
-
     elif update.message.photo:
         photo = update.message.photo[-1]
         file_id = photo.file_id
         context.user_data["file_id"] = file_id
         context.user_data["file_type"] = "photo"
         context.user_data["file_name"] = "photo.jpg"
-
-        target_chat_id = -1002355504995
-        #await context.bot.send_photo(chat_id=target_chat_id, photo=file_id)
 
     elif update.message.text and update.message.text.lower() == "пропустить":
         context.user_data["file_id"] = None
@@ -1280,6 +1283,7 @@ async def collect_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
             return ConversationHandler.END
 
         keyboard = [[t.get("title", "Нет названия")] for t in user_tasks]
+        keyboard.append(["Назад в меню"])
         reply_markup = ReplyKeyboardMarkup(keyboard, one_time_keyboard=True, resize_keyboard=True)
 
         await update.message.reply_text("Выберите задачу для изменения:", reply_markup=reply_markup)
@@ -1292,9 +1296,17 @@ async def collect_tasks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> i
 
 async def select_task(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     selected_title = update.message.text
+
+    if selected_title == "Назад в меню":
+        reply_markup = ReplyKeyboardMarkup(
+            _get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True
+        )
+        await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
+        return ConversationHandler.END
+
     context.user_data["selected_title"] = selected_title
 
-    keyboard = [["Изменить название", "Изменить сроки", "Изменить описание"]]
+    keyboard = [["Изменить название", "Изменить сроки", "Изменить описание"], ["Назад в меню"]]
     reply_markup = ReplyKeyboardMarkup(keyboard, one_time_keyboard=True, resize_keyboard=True)
 
     await update.message.reply_text("Выберите действие:", reply_markup=reply_markup)
@@ -1303,6 +1315,13 @@ async def select_task(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int
 
 async def select_action(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     action = update.message.text
+
+    if action == "Назад в меню":
+        reply_markup = ReplyKeyboardMarkup(
+            _get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True
+        )
+        await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
+        return ConversationHandler.END
 
     if action == "Изменить название":
         await update.message.reply_text("Сформулируйте новое название задачи:")
@@ -1452,6 +1471,66 @@ async def update_task_deadline(update: Update, context: ContextTypes.DEFAULT_TYP
     return ConversationHandler.END
 
 
+async def change_description_old(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
+    """
+    Изменение описания задачи в старой версии (через меню "Изменить задачу").
+    """
+    new_description = update.message.text
+    selected_title = context.user_data.get("selected_title")
+
+    if not new_description or new_description.strip() == "":
+        await update.message.reply_text("Описание не может быть пустым. Пожалуйста, введите новое описание:")
+        return CHANGE_DESCRIPTION
+
+    try:
+        tasks = await bitrix24_manager.list_tasks()
+        task_id = None
+        current_description = ""
+
+        for task in tasks:
+            if task.get("title") == selected_title:
+                task_id = task.get("id")
+                current_description = task.get("description", "") or ""
+                break
+
+        if not task_id:
+            await update.message.reply_text("Задача не найдена.")
+            reply_markup = ReplyKeyboardMarkup(_get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True)
+            await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
+            return ConversationHandler.END
+
+        # Извлекаем Telegram ID из текущего описания
+        telegram_id = ""
+        if "Telegram ID:" in current_description:
+            parts = current_description.split("Telegram ID:")
+            if len(parts) > 1:
+                telegram_id = parts[-1].strip()
+
+        # Формируем новое описание с сохранением Telegram ID
+        user_name = update.message.from_user.full_name
+        user_id = update.message.from_user.id
+
+        if telegram_id:
+            updated_description = f"{new_description}\n\n(Обновлено через Telegram: {user_name})\nTelegram ID: {telegram_id}"
+        else:
+            updated_description = f"{new_description}\n\n(Обновлено через Telegram: {user_name})\nTelegram ID: {user_id}"
+
+        # Обновляем описание задачи
+        await bitrix24_manager.update_task_fields(task_id, {"DESCRIPTION": updated_description})
+
+        await update.message.reply_text(f"✅ Описание задачи '{selected_title}' обновлено")
+
+    except Exception as e:
+        print(f"Ошибка при изменении описания: {e}")
+        await update.message.reply_text(f"Ошибка при изменении описания: {str(e)}")
+        return CHANGE_DESCRIPTION
+
+    reply_markup = ReplyKeyboardMarkup(_get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True)
+    await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
+
+    return ConversationHandler.END
+
+
 # ---------- Удаление задачи (фактически завершение + пометка) ----------
 
 async def delete_task_start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
@@ -1471,6 +1550,7 @@ async def delete_task_start(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             return ConversationHandler.END
 
         keyboard = [[t.get("title", "Нет названия")] for t in user_tasks]
+        keyboard.append(["Назад в меню"])
         reply_markup = ReplyKeyboardMarkup(keyboard, one_time_keyboard=True, resize_keyboard=True)
 
         await update.message.reply_text("Выберите задачу для удаления:", reply_markup=reply_markup)
@@ -1483,28 +1563,24 @@ async def delete_task_start(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 async def delete_task_confirm(update: Update, context: ContextTypes.DEFAULT_TYPE) -> int:
     selected_title = update.message.text
-    context.user_data["selected_title"] = selected_title
+
+    if selected_title == "Назад в меню":
+        reply_markup = ReplyKeyboardMarkup(_get_main_menu_keyboard(), one_time_keyboard=True, resize_keyboard=True)
+        await update.message.reply_text("Выберите команду из меню ниже:", reply_markup=reply_markup)
+        return ConversationHandler.END
 
     try:
         tasks = await bitrix24_manager.list_tasks()
         task_id = None
-        current_description = ""
 
         for task in tasks:
             if task.get("title") == selected_title:
                 task_id = task.get("id")
-                current_description = task.get("description", "") or ""
                 break
 
         if task_id:
-            new_description = current_description + " Удалена пользователем"
-            await bitrix24_manager.update_task_fields(
-                task_id,
-                {
-                    "STATUS": BITRIX24_STATUS_COMPLETED,
-                    "DESCRIPTION": new_description,
-                },
-            )
+            # Удаляем задачу полностью
+            await bitrix24_manager.delete_task(task_id)
 
             await update.message.reply_text(f"Задача '{selected_title}' успешно удалена.")
 
@@ -1567,6 +1643,16 @@ def main() -> None:
         fallbacks=[],
     )
 
+    # ConversationHandler для добавления комментариев
+    comment_conv_handler = ConversationHandler(
+        entry_points=[MessageHandler(filters.Regex("^Добавить комментарий$"), start_add_comment)],
+        states={
+            SELECT_TASK_FOR_COMMENT: [MessageHandler(filters.TEXT & ~filters.COMMAND, select_task_for_comment)],
+            WRITE_COMMENT_TEXT: [MessageHandler(filters.TEXT & ~filters.COMMAND, save_comment_text)],
+        },
+        fallbacks=[],
+    )
+
     # Старые ConversationHandler для обратной совместимости
     delete_conv_handler = ConversationHandler(
         entry_points=[MessageHandler(filters.Regex("^Удалить задачу$"), delete_task_start)],
@@ -1585,13 +1671,14 @@ def main() -> None:
             ACTION_SELECTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, select_action)],
             NEW_TASK_TITLE: [MessageHandler(filters.TEXT & ~filters.COMMAND, update_task_title)],
             NEW_DEADLINE: [MessageHandler(filters.TEXT & ~filters.COMMAND, update_task_deadline)],
-            CHANGE_DESCRIPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, change_task_description)],
+            CHANGE_DESCRIPTION: [MessageHandler(filters.TEXT & ~filters.COMMAND, change_description_old)],
         },
         fallbacks=[],
     )
 
     application.add_handler(tasks_management_handler)
     application.add_handler(task_conv_handler)
+    application.add_handler(comment_conv_handler)  # Добавлен обработчик комментариев
     application.add_handler(delete_conv_handler)
     application.add_handler(collect_conv_handler)
 
